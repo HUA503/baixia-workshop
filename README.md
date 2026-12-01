@@ -1,7 +1,7 @@
 # 白匣 BAIXIA · 本地文件工坊
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.4.1-blue.svg?style=flat-square" alt="Version">
+  <img src="https://img.shields.io/badge/Version-1.5.0-blue.svg?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=flat-square&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688.svg?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/FFmpeg-7.1%20%7C%20NVENC-007808.svg?style=flat-square&logo=ffmpeg&logoColor=white" alt="FFmpeg">
@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <strong>现代化、纯本地运行的个人多媒体与文档工坊。</strong><br>
-  文档、图片、视频、音频的格式转换、智能压缩、AI 抠图、超分放大与语音字幕提取，全部在你的电脑本地完成，<strong>绝不上传任何云端</strong>。
+  <strong>符合人体美学的纯本地个人多媒体与文档工坊。</strong><br>
+  覆盖文档、图片、视频、音频共 37 项高频工具——支持所见即所得实时预览、全窗口智能拖拽识别、滑动卷帘画质对比与离线 AI 处理，全部在你的电脑本地完成，<strong>绝不上传任何云端</strong>。
 </p>
 
 ---
@@ -54,12 +54,12 @@
 - 📑 **真·无损 PDF 压缩与 Office 保真**  
   - PDF 压缩仅重采样内嵌高精位图，完整保留可复制、可检索的矢量文字层与书签；
   - Word 转 PDF 优先调用本地 Word/WPS COM 接口与 LibreOffice，保证排版、表格与公式 1:1 绝对保真。
-- 🎨 **匠心交互体验**  
-  - 自由文件拖拽（HTML5 Drag & Drop）排序；
-  - PDF 交互式画廊工作台（缩略图网格重排、单页旋转、批量废页剔除）；
-  - 任务处理前后文件大小与画质对比视图（Before / After）；
-  - 链式流转处理（“继续处理”一键流向下一个工具）；
-  - 参数记忆与收藏夹、全局快捷键（`/` 聚焦搜索、`Ctrl+Enter` 立即启动）。
+- 🎨 **人体美学设计与匠心交互体验**  
+  - **舒适视觉与深浅双主题**：暖白纸张与信号黄（`#FFE24B`）工坊秩序感，分层圆角卡片、等宽数值防抖动与高对比深色模式，移动端配备胶囊导航与吸底单手操作栏；
+  - **所见即所得实时预览**：PDF 水印支持迷你 A4 纸实时排版预览，证件照支持真实底色色块点选与构图框预览，视频画面裁剪配备 5 点方位垫与裁切框实时反馈；
+  - **直觉式参数与智能拖拽**：短选项升级为一键分段胶囊，支持全窗口任意位置拖入文件、`Ctrl+V` 直接粘贴剪贴板截图；若文件与当前工具不兼容，自动弹出跨格式工具推荐条一键切换并载入；
+  - **滑动卷帘对比 & 在线阅读**：任务前后对比支持「滑动卷帘」与「并排」双视图（含透明棋盘格底纹），TXT / Markdown / SRT / JSON / CSV 结果支持弹窗在线预览与一键复制全部；
+  - **高阶效率特性**：PDF 交互式缩略图画廊（拖拽重排/旋转/删页）、文件队列分辨率与灯箱大图、链式「继续处理」、参数记忆与收藏夹、全键盘操作（`/` 或 `Ctrl+K` 搜索、方向键选工具、`Ctrl+Enter` 启动）。
 
 ---
 

@@ -18,7 +18,7 @@ function applyTheme(pref, persist = false) {
   document.documentElement.dataset.theme = theme;
   document.documentElement.dataset.themePref = choice;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = theme === "dark" ? "#141718" : "#ffffff";
+  if (meta) meta.content = theme === "dark" ? "#171a1b" : "#ffffff";
   if (persist) localStorage.setItem(THEME_KEY, choice);
   document.querySelectorAll(".theme-btn").forEach((button) => {
     const active = button.dataset.themeChoice === choice;
@@ -53,6 +53,7 @@ const state = {
   pollTimer: null,
   pollFails: 0,
   search: "",
+  kbIndex: -1,
   recent: readRecent(),
   favorites: readFavorites(),
   fileUrls: [],
@@ -62,6 +63,7 @@ const state = {
   videoProbeDuration: null,
   videoProbeUrl: null,
   gallery: null,
+  pendingMismatchFiles: [],
 };
 
 function readFavorites() {
@@ -87,9 +89,16 @@ const PREVIEW_EXTS = new Set([
   ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic", ".heif", ".bmp", ".tif", ".tiff",
   ".pdf", ".mp4", ".mkv", ".mov", ".webm", ".m4v", ".avi", ".ts",
 ]);
+const TEXT_PREVIEW_EXTS = new Set([
+  ".txt", ".md", ".markdown", ".srt", ".vtt", ".json", ".csv", ".html", ".htm", ".xml", ".log",
+]);
 
 function isPreviewable(name) {
   return PREVIEW_EXTS.has(extOf(name));
+}
+
+function isTextPreviewable(name) {
+  return TEXT_PREVIEW_EXTS.has(extOf(name));
 }
 
 function readRecent() {
@@ -152,16 +161,43 @@ function subjectFor(tool) {
 }
 
 function toast(message, bad = false) {
+  const wrap = $("toast-wrap");
+  while (wrap.children.length >= 3) {
+    wrap.firstElementChild?.remove();
+  }
   const node = document.createElement("div");
   node.className = `toast${bad ? " bad" : ""}`;
   node.innerHTML = `<svg class="icon"><use href="#${bad ? "i-alert" : "i-check"}"/></svg><span>${escapeHtml(message)}</span>`;
-  $("toast-wrap").appendChild(node);
+  wrap.appendChild(node);
   setTimeout(() => {
     node.style.opacity = "0";
-    node.style.transform = "translateY(4px)";
+    node.style.transform = "translateY(-4px)";
     node.style.transition = "opacity .2s ease, transform .2s ease";
     setTimeout(() => node.remove(), 220);
-  }, bad ? 4600 : 2800);
+  }, bad ? 4000 : 2400);
+}
+
+async function copyTextToClipboard(text, okMsg = "已复制到剪贴板") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMsg);
+    return true;
+  } catch {}
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+    toast(okMsg);
+    return true;
+  } catch {
+    toast("复制失败，请手动选中复制", true);
+    return false;
+  }
 }
 
 function uploadJob(form, onProgress) {
@@ -270,13 +306,18 @@ function renderCategories() {
       if (state.busy) { toast("任务处理中，完成后再切换分类", true); return; }
       state.activeCat = button.dataset.cat;
       state.search = "";
+      state.kbIndex = -1;
       $("search").value = "";
+      $("search-clear").hidden = true;
       localStorage.setItem("baixia.cat", state.activeCat);
       renderCategories();
       renderTools();
       const tools = visibleTools();
       const keep = state.activeTool && tools.some((tool) => tool.id === state.activeTool.id);
       if (!keep && tools[0]) selectTool(tools[0].id);
+      if (window.innerWidth <= 980) {
+        button.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      }
     });
   });
 }
@@ -285,7 +326,8 @@ function visibleTools() {
   if (state.search) {
     const needle = state.search.toLowerCase();
     return state.tools.filter((tool) => {
-      const haystack = [tool.name, tool.desc, tool.route, tool.id, ...(tool.accept || [])].join(" ").toLowerCase();
+      const catName = catById(tool.cat)?.name || "";
+      const haystack = [tool.name, tool.desc, tool.route, tool.id, catName, ...(tool.accept || [])].join(" ").toLowerCase();
       return haystack.includes(needle);
     });
   }
@@ -309,24 +351,25 @@ function renderTools() {
   $("list-count").textContent = String(tools.length);
   if (!tools.length) {
     const message = state.search
-      ? "没有匹配的工具<br><span>换个关键词，或点「全部工具」看看</span>"
+      ? "没有匹配的工具<br><span>换个关键词，例如「压缩」「PDF」「抠图」</span>"
       : state.activeCat === "fav"
-        ? "还没有收藏工具<br><span>打开一个工具，点标题旁的星标即可收藏</span>"
+        ? "还没有收藏工具<br><span>打开任意工具，点标题旁的星标即可收藏</span>"
         : "这个分类还没有工具";
     list.innerHTML = `<div class="tool-empty">${message}</div>`;
     return;
   }
   let html = "";
   let lastCat = "";
-  tools.forEach((tool) => {
+  tools.forEach((tool, idx) => {
     if (searching && tool.cat !== lastCat) {
       lastCat = tool.cat;
       html += `<div class="group-label">${escapeHtml(catById(tool.cat)?.name || "")}</div>`;
     }
     const active = state.activeTool && state.activeTool.id === tool.id;
+    const kbFocus = state.kbIndex === idx;
     html += `
-      <button type="button" class="tool${active ? " active" : ""}" data-tool="${tool.id}" aria-current="${active ? "true" : "false"}">
-        <span class="tool-name">${escapeHtml(tool.name)}<span class="tool-cat">${escapeHtml(catById(tool.cat)?.name || "")}</span></span>
+      <button type="button" class="tool${active ? " active" : ""}${kbFocus ? " kb-focus" : ""}" data-tool="${tool.id}" role="option" aria-selected="${active ? "true" : "false"}" aria-current="${active ? "true" : "false"}">
+        <span class="tool-name"><span>${escapeHtml(tool.name)}</span><span class="tool-cat">${escapeHtml(catById(tool.cat)?.name || "")}</span></span>
         <span class="tool-route">${escapeHtml(tool.route)}</span>
       </button>`;
   });
@@ -337,6 +380,9 @@ function renderTools() {
       selectTool(button.dataset.tool);
     });
   });
+  if (state.kbIndex >= 0) {
+    list.querySelector(".tool.kb-focus")?.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function selectTool(id, initial = false) {
@@ -345,6 +391,8 @@ function selectTool(id, initial = false) {
   if (!initial && state.busy) return;
   if (!initial && !state.search && state.activeTool && state.activeTool.id === tool.id) return;
   state.activeTool = tool;
+  state.kbIndex = -1;
+  hideMismatchBanner();
   const keepFav = state.activeCat === "fav" && state.favorites.includes(tool.id);
   state.activeCat = keepFav ? "fav" : tool.cat;
   localStorage.setItem("baixia.tool", tool.id);
@@ -352,6 +400,7 @@ function selectTool(id, initial = false) {
   if (state.search) {
     state.search = "";
     $("search").value = "";
+    $("search-clear").hidden = true;
   }
   renderCategories();
   renderTools();
@@ -359,11 +408,17 @@ function selectTool(id, initial = false) {
   if (initial) resetFiles(); else preserveCompatibleFiles(tool);
   renderOptions(tool);
   hideProgress();
-  $("run-hint").textContent = tool.multi ? "可多选" : "单个文件";
+  $("run-hint").textContent = tool.multi ? "支持多文件批处理" : "单文件处理";
   $("start").disabled = false;
   $("clear").disabled = false;
   document.title = `${tool.name} · 白匣 BAIXIA`;
-  document.querySelector(".bench-scroll")?.scrollTo({ top: 0, behavior: "smooth" });
+  if (window.innerWidth <= 980) {
+    const activeBtn = $("tool-list").querySelector(`.tool[data-tool="${tool.id}"]`);
+    activeBtn?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }
+  if (!initial) {
+    document.querySelector(".bench-scroll")?.scrollTo({ top: 0, behavior: "smooth" });
+  }
 }
 
 function preserveCompatibleFiles(tool) {
@@ -430,8 +485,12 @@ function renderToolHead(tool) {
   updateFavButton(tool);
   const subject = subjectFor(tool);
   $("drop-title").textContent = `把${subject}拖到这里`;
-  $("drop-limit").textContent = tool.multi ? " · 可多选" : " · 单个文件";
-  $("drop-formats").textContent = (tool.accept || []).map((ext) => ext.replace(".", "").toUpperCase()).join(" · ");
+  $("drop-limit").textContent = tool.multi ? " · 支持批量多选" : " · 单个文件";
+  const acceptExts = (tool.accept || []).map((ext) => ext.replace(".", "").toUpperCase());
+  const previewExts = acceptExts.slice(0, 7);
+  const extraCount = acceptExts.length - previewExts.length;
+  $("drop-formats").innerHTML = previewExts.map((ext) => `<span class="format-pill">${escapeHtml(ext)}</span>`).join("")
+    + (extraCount > 0 ? `<span class="format-pill">+${extraCount}</span>` : "");
   $("folder-pick").hidden = !(tool.cat === "image" || tool.id === "images-to-pdf");
   const input = $("file-input");
   input.accept = (tool.accept || []).join(",");
@@ -440,7 +499,28 @@ function renderToolHead(tool) {
   $("folder-input").value = "";
 }
 
-/* ───────── 选项 ───────── */
+/* ───────── 选项与实时预览 ───────── */
+
+const SWATCH_COLORS = {
+  keep: { label: "原背景", css: "linear-gradient(135deg, #e5e5dd 50%, #cfcfc6 50%)" },
+  white: { label: "白底", css: "#ffffff" },
+  blue: { label: "蓝底", css: "#438edb" },
+  red: { label: "红底", css: "#d92b2b" },
+  gray: { label: "灰色", css: "#80868b" },
+  black: { label: "黑色", css: "#181a19" },
+  green: { label: "绿色", css: "#157f53" },
+};
+
+const IDPHOTO_RATIOS = {
+  one: { w: 25, h: 35, label: "25×35 mm" },
+  small_one: { w: 22, h: 32, label: "22×32 mm" },
+  big_one: { w: 33, h: 48, label: "33×48 mm" },
+  two: { w: 35, h: 49, label: "35×49 mm" },
+  small_two: { w: 35, h: 45, label: "35×45 mm" },
+  big_two: { w: 35, h: 53, label: "35×53 mm" },
+  passport: { w: 33, h: 48, label: "33×48 mm" },
+  visa_us: { w: 51, h: 51, label: "51×51 mm" },
+};
 
 function optionStorageKey(toolId) {
   return `${OPTIONS_PREFIX}${toolId}`;
@@ -489,6 +569,8 @@ function rangeDisplay(spec, value) {
     if (Number.isInteger(number)) return `${number} MB`;
     return `${number.toFixed(1)} MB`;
   }
+  if (spec.key === "opacity" || spec.key === "zoom") return `${value}%`;
+  if (spec.key === "angle") return `${value}°`;
   return String(value);
 }
 
@@ -507,6 +589,7 @@ function applyConditionalOptions(tool) {
     if (field) field.hidden = !optionConditionMet(spec.enable_if);
   });
   if (tool.id === "video-compress") syncVideoTargetRange(tool);
+  renderLivePreview(tool);
 }
 
 function syncVideoTargetRange(tool) {
@@ -588,6 +671,103 @@ function syncVideoTargetRange(tool) {
   input.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct))}%`);
   if (state.options.custom_size) persistToolOptions(tool);
 }
+
+function renderLivePreview(tool) {
+  const container = $("live-preview");
+  const body = container?.parentElement;
+  if (!container || !body) return;
+
+  if (!tool || !["pdf-watermark", "image-idphoto", "video-crop"].includes(tool.id)) {
+    container.hidden = true;
+    container.innerHTML = "";
+    body.classList.remove("with-preview");
+    return;
+  }
+
+  container.hidden = false;
+  body.classList.add("with-preview");
+
+  if (tool.id === "pdf-watermark") {
+    const text = (state.options.text || "仅供内部使用").slice(0, 26);
+    const opacity = Math.max(5, Math.min(100, Number(state.options.opacity) || 18)) / 100;
+    const fontSize = Math.max(8, Math.min(26, Math.round((Number(state.options.font_size) || 36) * 0.34)));
+    const angle = Number(state.options.angle) || 0;
+    const colorMap = { gray: "#6b7280", red: "#dc2626", blue: "#2563eb", black: "#111827", green: "#15803d" };
+    const color = colorMap[state.options.color] || "#6b7280";
+    const tiled = !!state.options.tile;
+    const items = tiled
+      ? Array.from({ length: 12 }).map(() => `<span class="wm-text" style="color:${color};opacity:${opacity};font-size:${fontSize}px;transform:rotate(${-angle}deg)">${escapeHtml(text)}</span>`).join("")
+      : `<span class="wm-text" style="color:${color};opacity:${opacity};font-size:${Math.round(fontSize * 1.35)}px;transform:rotate(${-angle}deg)">${escapeHtml(text)}</span>`;
+    container.innerHTML = `
+      <div class="live-preview-head"><b>实时页面预览</b><span>${tiled ? "平铺模式" : "居中单印"}</span></div>
+      <div class="wm-stage">
+        <div class="wm-doc-lines">
+          <span class="title"></span><span></span><span></span><span class="short"></span>
+          <span></span><span></span><span class="short"></span><span></span><span></span>
+        </div>
+        <div class="wm-layer${tiled ? " tiled" : ""}">${items}</div>
+      </div>`;
+    return;
+  }
+
+  if (tool.id === "image-idphoto") {
+    const spec = IDPHOTO_RATIOS[state.options.size] || IDPHOTO_RATIOS.one;
+    const bgMap = { keep: "#e8e8e2", white: "#ffffff", blue: "#438edb", red: "#d92b2b", gray: "#9ca3af" };
+    const bgColor = bgMap[state.options.bg] || "#e8e8e2";
+    const imgUrl = state.fileUrls[0];
+    container.innerHTML = `
+      <div class="live-preview-head"><b>构图规格预览</b><span>${escapeHtml(spec.label)}</span></div>
+      <div class="id-stage">
+        <div class="id-frame" style="aspect-ratio:${spec.w}/${spec.h};background-color:${bgColor};">
+          ${imgUrl
+            ? `<img src="${imgUrl}" alt="证件照预览">`
+            : `<svg class="id-silhouette" viewBox="0 0 100 120" fill="none"><circle cx="50" cy="40" r="21" fill="rgba(22,24,22,.45)"/><path d="M16 118c4-28 18-40 34-40s30 12 34 40" fill="rgba(22,24,22,.45)"/></svg>`}
+          <span class="id-badge">${escapeHtml(SWATCH_COLORS[state.options.bg]?.label || "原背景")}</span>
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (tool.id === "video-crop") {
+    const ratioStr = state.options.ratio || "original";
+    let targetRatio = 16 / 9;
+    if (ratioStr === "custom") {
+      targetRatio = Math.max(0.1, (Number(state.options.ratio_w) || 16) / Math.max(1, Number(state.options.ratio_h) || 9));
+    } else if (ratioStr.includes(":")) {
+      const [rw, rh] = ratioStr.split(":").map(Number);
+      if (rw && rh) targetRatio = rw / rh;
+    }
+    const sourceRatio = 16 / 9;
+    const zoom = Math.max(30, Math.min(100, Number(state.options.zoom) || 100)) / 100;
+    let boxW = 100;
+    let boxH = 100;
+    if (targetRatio >= sourceRatio) {
+      boxW = 100 * zoom;
+      boxH = (boxW * sourceRatio) / targetRatio;
+    } else {
+      boxH = 100 * zoom;
+      boxW = (boxH * targetRatio) / sourceRatio;
+    }
+    boxW = Math.min(100, boxW);
+    boxH = Math.min(100, boxH);
+    const anchor = state.options.anchor || "center";
+    let left = (100 - boxW) / 2;
+    let top = (100 - boxH) / 2;
+    if (anchor === "top") top = 0;
+    if (anchor === "bottom") top = 100 - boxH;
+    if (anchor === "left") left = 0;
+    if (anchor === "right") left = 100 - boxW;
+    container.innerHTML = `
+      <div class="live-preview-head"><b>裁切范围预览</b><span>${escapeHtml(ratioStr === "original" ? "原比例" : ratioStr)} · ${Math.round(zoom * 100)}%</span></div>
+      <div class="crop-stage">
+        <div class="crop-source">
+          <div class="crop-box" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%;width:${boxW.toFixed(1)}%;height:${boxH.toFixed(1)}%;"></div>
+        </div>
+      </div>`;
+  }
+}
+
+/* ───────── PDF 画廊 ───────── */
 
 function pdfGalleryKey(file) {
   return `${file.name}:${file.size}:${file.lastModified}`;
@@ -759,26 +939,7 @@ function renderPdfGallery() {
   });
 }
 
-async function copyLanUrl(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast("地址已复制");
-    return;
-  } catch {}
-  try {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    document.execCommand("copy");
-    area.remove();
-    toast("地址已复制");
-  } catch {
-    toast("复制失败，请手动选择地址", true);
-  }
-}
+/* ───────── 局域网 / 快捷键弹窗 ───────── */
 
 async function openLanModal() {
   let info;
@@ -789,7 +950,7 @@ async function openLanModal() {
     return;
   }
   let body = "";
-  let foot = `<button type="button" class="btn ghost" data-lan-close>关闭</button>`;
+  const foot = `<span>本地局域网直连，文件不经过任何外部服务器</span><button type="button" class="btn ghost" data-lan-close>关闭</button>`;
   if (info.lan_enabled && info.urls && info.urls.length) {
     const url = info.urls[0];
     body = `<div class="lan-box">
@@ -811,12 +972,29 @@ async function openLanModal() {
       <p class="lan-note">局域网模式下文件仍然只在这台电脑处理，不会上传到云端；手机只是通过浏览器访问本机服务。</p>
     </div>`;
   }
-  openModal("局域网互传", body, foot);
+  openModal("局域网无线互传", body, foot);
   $("modal-foot").querySelector("[data-lan-close]")?.addEventListener("click", closeModal);
   $("modal-body").querySelectorAll("[data-copy-url]").forEach((button) => {
-    button.addEventListener("click", () => copyLanUrl(button.dataset.copyUrl || ""));
+    button.addEventListener("click", () => copyTextToClipboard(button.dataset.copyUrl || "", "地址已复制"));
   });
 }
+
+function openShortcutsModal() {
+  const body = `
+    <p class="modal-note">白匣针对高频桌面操作设计了快捷手势与键盘操作，无需离开键盘即可快速完成批量处理。</p>
+    <div class="shortcut-list">
+      <div class="shortcut-item"><span>聚焦工具搜索框</span><span><kbd>/</kbd> 或 <kbd>Ctrl+K</kbd></span></div>
+      <div class="shortcut-item"><span>搜索列表上下选择</span><span><kbd>↑</kbd> <kbd>↓</kbd> + <kbd>Enter</kbd></span></div>
+      <div class="shortcut-item"><span>立即开始处理</span><span><kbd>Ctrl+Enter</kbd></span></div>
+      <div class="shortcut-item"><span>粘贴剪贴板截图</span><span><kbd>Ctrl+V</kbd></span></div>
+      <div class="shortcut-item"><span>全局任意位置拖入文件</span><span>自动识别并推荐工具</span></div>
+      <div class="shortcut-item"><span>关闭弹窗 / 清空搜索</span><span><kbd>Esc</kbd></span></div>
+    </div>`;
+  openModal("快捷键与使用技巧", body, `<span>共 ${state.tools.length} 个纯本地离线工具</span><button type="button" class="btn ghost" data-sc-close>知道了</button>`);
+  $("modal-foot").querySelector("[data-sc-close]")?.addEventListener("click", closeModal);
+}
+
+/* ───────── 参数渲染 ───────── */
 
 function hasSavedOptions(tool) {
   try {
@@ -835,9 +1013,19 @@ function persistToolOptions(tool, options = state.options) {
       }
     });
     localStorage.setItem(optionStorageKey(tool.id), JSON.stringify(safe));
+    $("reset-options").hidden = false;
   } catch {
     return;
   }
+}
+
+function shouldUseSegmented(tool, spec) {
+  if (spec.type !== "select") return false;
+  if (tool.id === "video-crop" && spec.key === "anchor") return false;
+  const choices = spec.choices || [];
+  if (choices.length < 2 || choices.length > 7) return false;
+  const maxLen = Math.max(...choices.map(([, label]) => String(label).length));
+  return choices.length <= 5 || maxLen <= 10;
 }
 
 function renderOptions(tool) {
@@ -849,19 +1037,47 @@ function renderOptions(tool) {
   if (!specs.length) {
     section.hidden = true;
     grid.innerHTML = "";
+    renderLivePreview(null);
     return;
   }
   section.hidden = false;
   $("options-note").textContent = tool.hint || "按需调整，默认设置通常就够用";
-  grid.innerHTML = specs.map((spec) => optionHtml(spec)).join("");
+  grid.innerHTML = specs.map((spec) => optionHtml(tool, spec)).join("");
   specs.forEach((spec) => {
     const field = grid.querySelector(`[data-key="${spec.key}"]`);
     if (!field) return;
-    if (spec.type === "select") {
+    if (tool.id === "video-crop" && spec.key === "anchor") {
+      field.querySelectorAll(".anchor-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.options[spec.key] = btn.dataset.val;
+          field.querySelectorAll(".anchor-btn").forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-pressed", String(active));
+          });
+          persistToolOptions(tool);
+          applyConditionalOptions(tool);
+        });
+      });
+    } else if (shouldUseSegmented(tool, spec)) {
+      field.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.options[spec.key] = btn.dataset.val;
+          field.querySelectorAll(".seg-btn").forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-pressed", String(active));
+          });
+          persistToolOptions(tool);
+          applyConditionalOptions(tool);
+        });
+      });
+    } else if (spec.type === "select") {
       const select = field.querySelector("select");
       select.addEventListener("change", () => {
         state.options[spec.key] = select.value;
         persistToolOptions(tool);
+        applyConditionalOptions(tool);
       });
     } else if (spec.type === "checkbox") {
       const box = field.querySelector("input[type=checkbox]");
@@ -878,8 +1094,9 @@ function renderOptions(tool) {
         value.textContent = rangeDisplay(spec, range.value);
         const min = Number(range.min || 0);
         const max = Number(range.max || 100);
-        const pct = ((Number(range.value) - min) / (max - min)) * 100;
-        range.style.setProperty("--pct", `${pct}%`);
+        const pct = ((Number(range.value) - min) / Math.max(0.001, max - min)) * 100;
+        range.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct))}%`);
+        renderLivePreview(tool);
       };
       range.addEventListener("input", () => { sync(); persistToolOptions(tool); });
       sync();
@@ -888,31 +1105,93 @@ function renderOptions(tool) {
       input.addEventListener("input", () => {
         state.options[spec.key] = input.value;
         persistToolOptions(tool);
+        renderLivePreview(tool);
       });
     } else {
       const input = field.querySelector("input");
       input.addEventListener("input", () => {
         state.options[spec.key] = input.value;
         persistToolOptions(tool);
+        renderLivePreview(tool);
+      });
+      if (spec.key === "password") {
+        const eye = field.querySelector(".input-eye");
+        eye?.addEventListener("click", () => {
+          const shown = input.type === "text";
+          input.type = shown ? "password" : "text";
+          eye.innerHTML = `<svg class="icon"><use href="#${shown ? "i-eye" : "i-eye-off"}"/></svg>`;
+          eye.setAttribute("aria-label", shown ? "显示密码" : "隐藏密码");
+        });
+      }
+      field.querySelectorAll(".preset-chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const token = chip.dataset.insert;
+          if (token) {
+            const start = input.selectionStart ?? input.value.length;
+            const end = input.selectionEnd ?? input.value.length;
+            input.value = input.value.slice(0, start) + token + input.value.slice(end);
+            input.focus();
+            input.setSelectionRange(start + token.length, start + token.length);
+          } else if (chip.dataset.preset !== undefined) {
+            input.value = chip.dataset.preset;
+          }
+          state.options[spec.key] = input.value;
+          persistToolOptions(tool);
+          renderLivePreview(tool);
+        });
       });
     }
   });
   applyConditionalOptions(tool);
 }
 
-function optionHtml(spec) {
+function optionHtml(tool, spec) {
   const value = state.options[spec.key] ?? spec.default;
   const textValue = escapeHtml(value);
-  const wide = ["pages", "pattern", "sizes"].includes(spec.key) || (spec.type === "text" && String(spec.label).includes("范围"));
-  if (spec.type === "checkbox") {
+  const wide = ["pages", "pattern", "sizes", "text"].includes(spec.key)
+    || (spec.type === "text" && String(spec.label).includes("范围"))
+    || shouldUseSegmented(tool, spec) && (spec.choices || []).length >= 4;
+
+  if (tool.id === "video-crop" && spec.key === "anchor") {
+    const posBtn = (key, label) => `<button type="button" class="anchor-btn${String(value) === key ? " active" : ""}" data-val="${key}" aria-pressed="${String(value) === key}">${label}</button>`;
+    return `<div class="field" data-key="${spec.key}">
+      <span class="field-label">${escapeHtml(spec.label)}</span>
+      <div class="anchor-grid" role="group" aria-label="${escapeHtml(spec.label)}">
+        <span class="anchor-spacer"></span>${posBtn("top", "上")}<span class="anchor-spacer"></span>
+        ${posBtn("left", "左")}${posBtn("center", "中")}${posBtn("right", "右")}
+        <span class="anchor-spacer"></span>${posBtn("bottom", "下")}<span class="anchor-spacer"></span>
+      </div>
+    </div>`;
+  }
+
+  if (shouldUseSegmented(tool, spec)) {
+    const isColor = (tool.id === "image-idphoto" && spec.key === "bg") || (tool.id === "pdf-watermark" && spec.key === "color");
     return `<div class="field${wide ? " wide" : ""}" data-key="${spec.key}">
-      <label class="switch-row">
-        <span class="switch"><input id="opt-${spec.key}" type="checkbox" ${value ? "checked" : ""} aria-label="${escapeHtml(spec.label)}"><span class="track"></span></span>
+      <span class="field-label">${escapeHtml(spec.label)}</span>
+      <div class="seg-group" role="group" aria-label="${escapeHtml(spec.label)}">
+        ${(spec.choices || []).map(([choiceValue, label]) => {
+          const active = String(choiceValue) === String(value);
+          const swatch = isColor && SWATCH_COLORS[choiceValue]
+            ? `<span class="swatch-dot" style="background:${SWATCH_COLORS[choiceValue].css}"></span>`
+            : "";
+          return `<button type="button" class="seg-btn${active ? " active" : ""}" data-val="${escapeHtml(choiceValue)}" aria-pressed="${active}">${swatch}<span>${escapeHtml(label)}</span></button>`;
+        }).join("")}
+      </div>
+      ${spec.hint ? `<span class="field-hint">${escapeHtml(spec.hint)}</span>` : ""}
+    </div>`;
+  }
+
+  if (spec.type === "checkbox") {
+    return `<div class="field" data-key="${spec.key}">
+      <span class="field-label">&nbsp;</span>
+      <label class="switch-card">
         <span class="switch-text">${escapeHtml(spec.label)}</span>
+        <span class="switch"><input id="opt-${spec.key}" type="checkbox" ${value ? "checked" : ""} aria-label="${escapeHtml(spec.label)}"><span class="track"></span></span>
       </label>
       ${spec.hint ? `<span class="field-hint">${escapeHtml(spec.hint)}</span>` : ""}
     </div>`;
   }
+
   if (spec.type === "select") {
     return `<div class="field${wide ? " wide" : ""}" data-key="${spec.key}">
       <label class="field-label" for="opt-${spec.key}">${escapeHtml(spec.label)}</label>
@@ -923,6 +1202,7 @@ function optionHtml(spec) {
       ${spec.hint ? `<span class="field-hint">${escapeHtml(spec.hint)}</span>` : ""}
     </div>`;
   }
+
   if (spec.type === "range") {
     return `<div class="field${wide ? " wide" : ""}" data-key="${spec.key}">
       <div class="field-label"><label for="opt-${spec.key}">${escapeHtml(spec.label)}</label></div>
@@ -933,6 +1213,7 @@ function optionHtml(spec) {
       ${spec.hint ? `<span class="field-hint">${escapeHtml(spec.hint)}</span>` : ""}
     </div>`;
   }
+
   if (spec.type === "number") {
     return `<div class="field${wide ? " wide" : ""}" data-key="${spec.key}">
       <label class="field-label" for="opt-${spec.key}">${escapeHtml(spec.label)}</label>
@@ -940,14 +1221,90 @@ function optionHtml(spec) {
       ${spec.hint ? `<span class="field-hint">${escapeHtml(spec.hint)}</span>` : ""}
     </div>`;
   }
+
+  let extraChips = "";
+  if (tool.id === "pdf-split" && spec.key === "pages") {
+    extraChips = `<div class="preset-row">
+      <button type="button" class="preset-chip" data-preset="1">第 1 页</button>
+      <button type="button" class="preset-chip" data-preset="1-3">1-3 页</button>
+      <button type="button" class="preset-chip" data-preset="1-3, 5">1-3, 5</button>
+    </div>`;
+  } else if (tool.id === "image-rename" && spec.key === "pattern") {
+    extraChips = `<div class="preset-row">
+      <button type="button" class="preset-chip" data-insert="{name}">+ {name}</button>
+      <button type="button" class="preset-chip" data-insert="{n:02}">+ {n:02}</button>
+      <button type="button" class="preset-chip" data-insert="{date}">+ {date}</button>
+      <button type="button" class="preset-chip" data-insert="{ext}">+ {ext}</button>
+    </div>`;
+  }
+
+  if (spec.key === "password") {
+    return `<div class="field${wide ? " wide" : ""}" data-key="${spec.key}">
+      <label class="field-label" for="opt-${spec.key}">${escapeHtml(spec.label)}</label>
+      <div class="input-wrap">
+        <input class="input" id="opt-${spec.key}" type="password" autocomplete="off" value="${textValue}" placeholder="${escapeHtml(spec.placeholder || "")}">
+        <button type="button" class="input-eye" aria-label="显示密码"><svg class="icon"><use href="#i-eye"/></svg></button>
+      </div>
+      ${spec.hint ? `<span class="field-hint">${escapeHtml(spec.hint)}</span>` : ""}
+    </div>`;
+  }
+
   return `<div class="field${wide ? " wide" : ""}" data-key="${spec.key}">
     <label class="field-label" for="opt-${spec.key}">${escapeHtml(spec.label)}</label>
-    <input class="input" id="opt-${spec.key}" type="${spec.key === "password" ? "password" : "text"}" autocomplete="off" value="${textValue}" placeholder="${escapeHtml(spec.placeholder || "")}">
+    <input class="input" id="opt-${spec.key}" type="text" autocomplete="off" value="${textValue}" placeholder="${escapeHtml(spec.placeholder || "")}">
+    ${extraChips}
     ${spec.hint ? `<span class="field-hint">${escapeHtml(spec.hint)}</span>` : ""}
   </div>`;
 }
 
-/* ───────── 文件队列 ───────── */
+/* ───────── 文件队列与跨格式智能推荐 ───────── */
+
+function hideMismatchBanner() {
+  const banner = $("mismatch-banner");
+  if (!banner) return;
+  banner.hidden = true;
+  banner.innerHTML = "";
+  state.pendingMismatchFiles = [];
+}
+
+function showMismatchBanner(rejectedFiles) {
+  const banner = $("mismatch-banner");
+  if (!banner || !rejectedFiles.length) return false;
+  const exts = [...new Set(rejectedFiles.map((f) => extOf(f.name)).filter(Boolean))];
+  if (!exts.length) return false;
+  const matches = state.tools.filter((tool) => {
+    if (state.activeTool && tool.id === state.activeTool.id) return false;
+    const accept = new Set(tool.accept || []);
+    return exts.some((ext) => accept.has(ext));
+  });
+  if (!matches.length) return false;
+  state.pendingMismatchFiles = rejectedFiles;
+  const extLabel = exts.slice(0, 3).map((e) => e.replace(".", "").toUpperCase()).join(" / ");
+  banner.innerHTML = `
+    <div class="mismatch-top">
+      <span>当前工具不支持 <b>${escapeHtml(extLabel)}</b>，可一键切换并自动载入文件：</span>
+      <button type="button" class="mini-btn" id="mismatch-close">忽略</button>
+    </div>
+    <div class="mismatch-chips">
+      ${matches.slice(0, 6).map((tool) => `<button type="button" class="mismatch-chip" data-switch-tool="${tool.id}">
+        <span>${escapeHtml(tool.name)}</span>
+        <small>${escapeHtml(catById(tool.cat)?.name || "")}</small>
+      </button>`).join("")}
+    </div>`;
+  banner.hidden = false;
+  $("mismatch-close")?.addEventListener("click", hideMismatchBanner);
+  banner.querySelectorAll("[data-switch-tool]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const files = state.pendingMismatchFiles.slice();
+      const targetId = btn.dataset.switchTool;
+      hideMismatchBanner();
+      selectTool(targetId);
+      addFiles(files);
+      toast(`已切换到「${toolById(targetId)?.name || ""}」并载入文件`);
+    });
+  });
+  return true;
+}
 
 function resetFiles() {
   state.files = [];
@@ -959,7 +1316,7 @@ function addFiles(fileList, fromPaste = false) {
   if (!tool || state.busy) return { added: 0, rejected: 0 };
   const accepted = new Set(tool.accept || []);
   const files = Array.from(fileList || []);
-  let rejected = 0;
+  const rejectedFiles = [];
   let overflow = false;
   const before = state.files.length;
   for (const file of files) {
@@ -967,7 +1324,7 @@ function addFiles(fileList, fromPaste = false) {
     const name = file.name || `pasted-${Date.now()}.png`;
     const candidate = file.name ? file : new File([file], name, { type: file.type });
     if (!accepted.has(ext) && !(fromPaste && file.type.startsWith("image/"))) {
-      rejected += 1;
+      rejectedFiles.push(candidate);
       continue;
     }
     if (!tool.multi) {
@@ -977,10 +1334,19 @@ function addFiles(fileList, fromPaste = false) {
     if (state.files.length >= 60) { overflow = true; break; }
     state.files.push(candidate);
   }
-  if (rejected) toast(`有 ${rejected} 个文件格式不支持，已跳过`, true);
+  const added = state.files.length - before;
+  if (added > 0) hideMismatchBanner();
+  if (rejectedFiles.length) {
+    if (added === 0) {
+      const hasMatch = showMismatchBanner(rejectedFiles);
+      if (!hasMatch) toast(`有 ${rejectedFiles.length} 个文件格式不支持`, true);
+    } else {
+      toast(`有 ${rejectedFiles.length} 个文件格式不支持，已跳过`, true);
+    }
+  }
   if (overflow) toast("一次最多 60 个文件", true);
   renderQueue();
-  return { added: state.files.length - before, rejected };
+  return { added, rejected: rejectedFiles.length };
 }
 
 function revokeFileUrls() {
@@ -1001,12 +1367,14 @@ function renderQueue() {
     if (tool) $("drop-title").textContent = `把${subjectFor(tool)}拖到这里`;
     if (tool && tool.id === "video-compress") syncVideoTargetRange(tool);
     syncPdfGallery(tool);
+    renderLivePreview(tool);
     return;
   }
   drop.classList.add("has-files");
   $("drop-title").textContent = tool && tool.multi ? "继续添加文件" : "更换文件";
   queue.hidden = false;
   $("queue-count").textContent = state.files.length;
+  $("queue-drag-hint").hidden = !(tool && tool.multi && state.files.length > 1);
   const total = state.files.reduce((sum, file) => sum + file.size, 0);
   $("queue-size").textContent = fmtSize(total);
   state.fileUrls = state.files.map((file) => (
@@ -1022,12 +1390,34 @@ function renderQueue() {
     const ext = (extOf(file.name).replace(".", "") || "FILE").toUpperCase().slice(0, 5);
     const preview = state.fileUrls[index];
     return `<li class="file-item" draggable="${tool && tool.multi ? "true" : "false"}" data-index="${index}" title="${tool && tool.multi ? "拖动可调整顺序" : ""}">
-      <span class="file-mark">${preview ? `<img src="${preview}" alt="" loading="lazy">` : escapeHtml(ext)}</span>
-      <span class="file-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
+      <span class="file-mark${preview ? " is-img" : ""}" data-preview-idx="${index}">${preview ? `<img src="${preview}" alt="" loading="lazy">` : escapeHtml(ext)}</span>
+      <div class="file-main">
+        <span class="file-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
+        <span class="file-sub" data-dims-idx="${index}">${escapeHtml(ext)} · ${fmtSize(file.size)}</span>
+      </div>
       <span class="file-size">${fmtSize(file.size)}</span>
       <span class="file-actions">${actions.join("")}</span>
     </li>`;
   }).join("");
+
+  list.querySelectorAll(".file-mark.is-img").forEach((mark) => {
+    const idx = Number(mark.dataset.previewIdx);
+    const img = mark.querySelector("img");
+    const file = state.files[idx];
+    const url = state.fileUrls[idx];
+    if (img && file) {
+      img.addEventListener("load", () => {
+        const sub = list.querySelector(`[data-dims-idx="${idx}"]`);
+        if (sub && img.naturalWidth) {
+          sub.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${fmtSize(file.size)}`;
+        }
+      });
+    }
+    if (url && file) {
+      mark.addEventListener("click", () => openImageLightbox(file.name, url, fmtSize(file.size)));
+    }
+  });
+
   list.querySelectorAll(".icon-btn").forEach((button) => {
     button.addEventListener("click", () => {
       if (state.busy) return;
@@ -1043,8 +1433,11 @@ function renderQueue() {
       renderQueue();
     });
   });
+
   if (tool && tool.id === "video-compress") syncVideoTargetRange(tool);
   syncPdfGallery(tool);
+  renderLivePreview(tool);
+
   if (tool && tool.multi && state.files.length > 1) {
     let dragIndex = null;
     const clearDrag = () => {
@@ -1392,13 +1785,13 @@ async function resumeActiveJob() {
   }
 }
 
-/* ───────── 输出 / 最近 ───────── */
+/* ───────── 输出 / 对比 / 在线预览 / 最近 ───────── */
 
 function clearTray() {
   $("results").hidden = true;
   $("results").innerHTML = "";
   $("tray-count").textContent = "0";
-  $("tray-sub").textContent = "处理完成后在这里下载";
+  $("tray-sub").textContent = "处理完成后在这里下载与预览";
   renderTrayEmpty();
 }
 
@@ -1408,7 +1801,7 @@ function renderTrayEmpty() {
     $("tray-empty").hidden = false;
     $("tray-empty").querySelector("p").innerHTML = state.busy
       ? "任务正在处理中。<br>完成后文件会出现在这里。"
-      : "还没有输出文件。<br>先选一个工具试试。";
+      : "还没有输出文件。<br>把文件拖进左侧工作台试试。";
   }
 }
 
@@ -1417,8 +1810,8 @@ function comparisonLine(job) {
   const outputSize = Number(job.output_size || 0);
   if (!inputSize || !outputSize) return "";
   const pct = Number(job.saved_percent || 0);
-  const tail = pct > 0.5 ? ` · 节省 ${Math.round(pct)}%` : "";
-  return `${fmtSize(inputSize)} → ${fmtSize(outputSize)}${tail}`;
+  const pill = pct > 0.5 ? `<span class="saving-pill">节省 ${Math.round(pct)}%</span>` : "";
+  return `<span>${fmtSize(inputSize)} → ${fmtSize(outputSize)}</span>${pill}`;
 }
 
 function compatibleToolsForJob(job) {
@@ -1452,43 +1845,81 @@ function renderResults(job) {
     tray.hidden = false;
     return;
   }
-  const compareText = comparisonLine(job);
-  const extraNote = job.note ? ` · ${job.note}` : "";
+  const compareHtml = comparisonLine(job);
+  const extraNote = job.note ? `<span>· ${escapeHtml(job.note)}</span>` : "";
   const reuseTools = compatibleToolsForJob(job);
   tray.innerHTML = `
     <div class="results-head">
-      <span class="results-note">${outputs.length} 个文件${compareText ? ` · ${compareText}` : ""}${extraNote ? escapeHtml(extraNote) : ""}</span>
+      <div class="results-note"><span>${outputs.length} 个文件</span>${compareHtml ? `<span>·</span>${compareHtml}` : ""}${extraNote}</div>
       <div class="results-actions">
         ${canCompare(job) ? `<button type="button" class="mini-btn" data-compare><svg class="icon"><use href="#i-compare"/></svg>对比</button>` : ""}
         ${reuseTools.length ? `<button type="button" class="mini-btn" data-reuse><svg class="icon"><use href="#i-arrow"/></svg>继续处理</button>` : ""}
         <button type="button" class="mini-btn" data-clear>清除</button>
       </div>
     </div>
-    ${outputs.slice(0, 40).map((file) => {
-      const ext = (extOf(file.name).replace(".", "") || "FILE").toUpperCase().slice(0, 5);
-      const previewable = isPreviewable(file.name);
-      return `<div class="result new">
-        ${previewable
-          ? `<span class="result-thumb"><img src="${file.preview}" alt="" loading="lazy" onerror="this.style.display='none'"><span class="thumb-tag">${escapeHtml(ext)}</span></span>`
-          : `<span class="result-thumb no-image"><span class="thumb-tag">${escapeHtml(ext)}</span></span>`}
-        <div class="result-main">
-          <span class="result-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
-          <span class="result-size">${fmtSize(file.size)}</span>
-        </div>
-        <a class="result-dl" href="/api/jobs/${encodeURIComponent(job.id)}/download/${encodeURIComponent(file.name)}" title="下载" aria-label="下载 ${escapeHtml(file.name)}">
-          <svg class="icon"><use href="#i-download"/></svg>
-        </a>
-      </div>`;
-    }).join("")}
+    <div class="result-list">
+      ${outputs.slice(0, 40).map((file, idx) => {
+        const ext = (extOf(file.name).replace(".", "") || "FILE").toUpperCase().slice(0, 5);
+        const previewable = isPreviewable(file.name);
+        const textable = isTextPreviewable(file.name);
+        return `<div class="result new">
+          ${previewable
+            ? `<span class="result-thumb can-open" data-open-img="${idx}" title="点击查看大图"><img src="${file.preview}" alt="" loading="lazy" onerror="this.style.display='none'"><span class="thumb-tag">${escapeHtml(ext)}</span></span>`
+            : `<span class="result-thumb no-image"><span class="thumb-tag">${escapeHtml(ext)}</span></span>`}
+          <div class="result-main">
+            <span class="result-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
+            <span class="result-size">${fmtSize(file.size)}</span>
+          </div>
+          <div class="result-btns">
+            ${textable ? `<button type="button" class="result-dl" data-open-text="${idx}" title="在线预览与复制" aria-label="预览 ${escapeHtml(file.name)}"><svg class="icon"><use href="#i-eye"/></svg></button>` : ""}
+            <a class="result-dl" href="/api/jobs/${encodeURIComponent(job.id)}/download/${encodeURIComponent(file.name)}" title="下载" aria-label="下载 ${escapeHtml(file.name)}">
+              <svg class="icon"><use href="#i-download"/></svg>
+            </a>
+          </div>
+        </div>`;
+      }).join("")}
+    </div>
     ${outputs.length > 40 ? `<div class="result-more">只显示前 40 个文件，其余请用 ZIP 打包下载。</div>` : ""}
     ${outputs.length > 1 && !outputs.some((file) => file.name.toLowerCase().endsWith(".zip")) ? `<a class="zip-btn" href="/api/jobs/${encodeURIComponent(job.id)}/zip">
-      <svg class="icon"><use href="#i-package"/></svg> 打包下载 ZIP
+      <svg class="icon"><use href="#i-package"/></svg> 打包下载全部 ZIP
     </a>` : ""}
   `;
   tray.hidden = false;
   tray.querySelector("[data-compare]")?.addEventListener("click", () => openCompare(job));
   tray.querySelector("[data-reuse]")?.addEventListener("click", () => openReuse(job, reuseTools));
-  tray.querySelector("[data-clear]")?.addEventListener("click", () => clearJob(true));
+  tray.querySelector("[data-clear]")?.addEventListener("click", () => clearJob(true, false));
+  tray.querySelectorAll("[data-open-img]").forEach((el) => {
+    const file = outputs[Number(el.dataset.openImg)];
+    if (file) el.addEventListener("click", () => openImageLightbox(file.name, file.preview, fmtSize(file.size), file.url));
+  });
+  tray.querySelectorAll("[data-open-text]").forEach((el) => {
+    const file = outputs[Number(el.dataset.openText)];
+    if (file) el.addEventListener("click", () => openTextPreview(job.id, file));
+  });
+}
+
+function openImageLightbox(name, url, sizeLabel = "", downloadUrl = "") {
+  const body = `<div class="lightbox-img checkerboard"><img src="${url}" alt="${escapeHtml(name)}"></div>`;
+  const foot = `<span>${escapeHtml(sizeLabel)}</span>${downloadUrl ? `<a class="btn primary" style="height:34px;padding:0 14px;font-size:12.5px" href="${downloadUrl}"><svg class="icon"><use href="#i-download"/></svg><span>下载文件</span></a>` : `<button type="button" class="btn ghost" style="height:34px;padding:0 14px;font-size:12.5px" data-lb-close>关闭</button>`}`;
+  openModal(name, body, foot);
+  $("modal-foot").querySelector("[data-lb-close]")?.addEventListener("click", closeModal);
+}
+
+async function openTextPreview(jobId, file) {
+  try {
+    const data = await api(`/api/jobs/${encodeURIComponent(jobId)}/text/${encodeURIComponent(file.name)}`);
+    const body = `
+      <div class="text-preview-bar">
+        <span class="text-preview-meta">${fmtSize(data.size)}${data.truncated ? " · 仅展示前 256 KB" : ""}</span>
+        <button type="button" class="mini-btn" id="copy-text-output"><svg class="icon" style="width:13px;height:13px;vertical-align:-2px;margin-right:4px"><use href="#i-copy"/></svg>复制全部文本</button>
+      </div>
+      <pre class="text-preview-box">${escapeHtml(data.content || "（文件内容为空）")}</pre>`;
+    const foot = `<span>${escapeHtml(file.name)}</span><a class="btn primary" style="height:34px;padding:0 14px;font-size:12.5px" href="${file.url}"><svg class="icon"><use href="#i-download"/></svg><span>下载文件</span></a>`;
+    openModal(`内容预览 · ${file.name}`, body, foot);
+    $("copy-text-output")?.addEventListener("click", () => copyTextToClipboard(data.content || "", "已复制全部文本"));
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 function compareCard(label, item) {
@@ -1503,7 +1934,7 @@ function compareCard(label, item) {
   return `<div class="compare-card">
     <div class="compare-label"><b title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</b><span>${fmtSize(item.size)}</span></div>
     ${previewable
-      ? `<a class="compare-img" href="${item.preview}" target="_blank" rel="noopener"><img src="${item.preview}" alt="" loading="lazy" onerror="this.style.display='none'; this.parentElement.classList.add('compare-empty');"></a>`
+      ? `<a class="compare-img checkerboard" href="${item.preview}" target="_blank" rel="noopener"><img src="${item.preview}" alt="" loading="lazy" onerror="this.style.display='none'; this.parentElement.classList.add('compare-empty');"></a>`
       : `<div class="compare-img compare-empty">${escapeHtml(ext)}</div>`}
   </div>`;
 }
@@ -1515,24 +1946,94 @@ function openCompare(job) {
     toast("这个任务没有可预览的图片、PDF 或视频", true);
     return;
   }
-  const count = Math.min(outputs.length, 4);
-  const pairs = [];
-  for (let index = 0; index < count; index += 1) {
-    pairs.push(`<div class="compare-pair">
-      ${compareCard("原文件", inputs[index] || null)}
-      ${compareCard("输出", outputs[index])}
-    </div>`);
-  }
+  const canSplit = inputs[0] && isPreviewable(inputs[0].name) && outputs[0];
+  let mode = canSplit ? "split" : "side";
+
+  const renderBody = () => {
+    const toolbar = canSplit ? `
+      <div class="compare-toolbar">
+        <div class="seg-group" style="max-width:240px">
+          <button type="button" class="seg-btn${mode === "split" ? " active" : ""}" data-cmp-mode="split">滑动卷帘对比</button>
+          <button type="button" class="seg-btn${mode === "side" ? " active" : ""}" data-cmp-mode="side">并排对比</button>
+        </div>
+        <span class="options-note">${escapeHtml(inputs[0].name)} (${fmtSize(inputs[0].size)}) → ${escapeHtml(outputs[0].name)} (${fmtSize(outputs[0].size)})</span>
+      </div>` : "";
+
+    if (mode === "split" && canSplit) {
+      return `${toolbar}
+        <div class="split-wrap" id="split-wrap">
+          <div class="split-stage checkerboard" id="split-stage">
+            <span class="split-tag left">原图 · ${fmtSize(inputs[0].size)}</span>
+            <span class="split-tag right">输出 · ${fmtSize(outputs[0].size)}</span>
+            <div class="split-layer"><img src="${outputs[0].preview}" alt="输出"></div>
+            <div class="split-layer split-before" id="split-before" style="clip-path:inset(0 50% 0 0)"><img src="${inputs[0].preview}" alt="原图"></div>
+            <div class="split-divider" id="split-divider" style="left:50%"><span class="split-knob" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 7-4 5 4 5M15 7l4 5-4 5"/></svg></span></div>
+          </div>
+        </div>
+        <input type="range" class="split-range" id="split-range" min="0" max="100" value="50" aria-label="对比滑动位置">`;
+    }
+
+    const count = Math.min(outputs.length, 4);
+    const pairs = [];
+    for (let index = 0; index < count; index += 1) {
+      pairs.push(`<div class="compare-pair">
+        ${compareCard("原文件", inputs[index] || null)}
+        ${compareCard("输出", outputs[index])}
+      </div>`);
+    }
+    return `${toolbar}${pairs.join("")}`;
+  };
+
+  const wireBody = () => {
+    $("modal-body").querySelectorAll("[data-cmp-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mode = btn.dataset.cmpMode;
+        $("modal-body").innerHTML = renderBody();
+        wireBody();
+      });
+    });
+    const stage = $("split-stage");
+    const before = $("split-before");
+    const divider = $("split-divider");
+    const range = $("split-range");
+    if (stage && before && divider && range) {
+      const setPct = (pct) => {
+        const clamped = Math.max(0, Math.min(100, pct));
+        before.style.clipPath = `inset(0 ${(100 - clamped).toFixed(2)}% 0 0)`;
+        divider.style.left = `${clamped.toFixed(2)}%`;
+        range.value = String(Math.round(clamped));
+      };
+      const updateFromClientX = (clientX) => {
+        const rect = stage.getBoundingClientRect();
+        if (!rect.width) return;
+        setPct(((clientX - rect.left) / rect.width) * 100);
+      };
+      let dragging = false;
+      stage.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        stage.setPointerCapture?.(e.pointerId);
+        updateFromClientX(e.clientX);
+      });
+      stage.addEventListener("pointermove", (e) => {
+        if (dragging) updateFromClientX(e.clientX);
+      });
+      stage.addEventListener("pointerup", () => { dragging = false; });
+      stage.addEventListener("pointercancel", () => { dragging = false; });
+      range.addEventListener("input", () => setPct(Number(range.value)));
+    }
+  };
+
   const summary = comparisonLine(job);
   const foot = summary
-    ? `${summary}${outputs.length > count ? ` · 仅显示前 ${count} 组` : ""}`
-    : `共 ${outputs.length} 个输出文件`;
-  openModal("前后对比", pairs.join(""), foot);
+    ? `<div style="display:flex;align-items:center;gap:8px">${summary}</div><span>${outputs.length > 4 && mode === "side" ? `仅显示前 4 组` : `共 ${outputs.length} 个输出`}</span>`
+    : `<span>共 ${outputs.length} 个输出文件</span>`;
+  openModal("前后效果对比", renderBody(), foot);
+  wireBody();
 }
 
 function openReuse(job, tools) {
   if (!tools.length) return;
-  const body = `<p class="modal-note">选择一个目标工具，将直接使用上一步的输出文件与默认参数开始处理。需要改参数时，先关闭此窗口，再重新选择文件。</p>
+  const body = `<p class="modal-note">选择一个目标工具，将直接使用上一步的输出文件开始处理。需要调整参数时，可先关闭此窗口再切换工具。</p>
     <div class="tool-pick-grid">
       ${tools.map((tool) => `<button type="button" class="tool-pick" data-tool="${tool.id}">
         <b>${escapeHtml(tool.name)}</b>
@@ -1563,7 +2064,7 @@ function renderJobError(job) {
     <div class="result-error">${escapeHtml(job.error || "处理失败，请检查文件后重试")}</div>`;
   tray.hidden = false;
   tray.querySelector("[data-retry]")?.addEventListener("click", () => retryJob(job));
-  tray.querySelector("[data-clear]")?.addEventListener("click", () => clearJob(true));
+  tray.querySelector("[data-clear]")?.addEventListener("click", () => clearJob(true, false));
 }
 
 function renderJobCancelled(job) {
@@ -1581,7 +2082,7 @@ function renderJobCancelled(job) {
     <div class="result-error">未保留未完成的输出文件。可以重试，或回到左侧重新选择文件。</div>`;
   tray.hidden = false;
   tray.querySelector("[data-retry]")?.addEventListener("click", () => retryJob(job));
-  tray.querySelector("[data-clear]")?.addEventListener("click", () => clearJob(true));
+  tray.querySelector("[data-clear]")?.addEventListener("click", () => clearJob(true, false));
 }
 
 function addRecent(job) {
@@ -1641,17 +2142,20 @@ function renderRecent() {
   });
 }
 
-async function clearJob(removeOnServer = false) {
+async function clearJob(removeOnServer = false, clearInputFiles = true) {
   if (state.busy) return;
   closeJobEvents();
   closeModal();
   const job = state.job;
   state.job = null;
-  state.files = [];
-  state.gallery = null;
   localStorage.removeItem(ACTIVE_JOB_KEY);
-  $("pdf-gallery").hidden = true;
-  renderQueue();
+  if (clearInputFiles) {
+    state.files = [];
+    state.gallery = null;
+    hideMismatchBanner();
+    $("pdf-gallery").hidden = true;
+    renderQueue();
+  }
   hideProgress();
   clearTray();
   if (removeOnServer && job) {
@@ -1681,7 +2185,7 @@ function closeModal() {
   state.modalReturnFocus = null;
 }
 
-/* ───────── 能力展示 / 事件 ───────── */
+/* ───────── 能力展示 / 事件绑定 ───────── */
 
 function renderCapabilities() {
   const caps = state.caps;
@@ -1701,7 +2205,7 @@ function renderCapabilities() {
 function updateStats() {
   $("tool-count").textContent = String(state.tools.length);
   $("stat-tools").textContent = String(state.tools.length);
-  $("stat-version").textContent = `v${state.caps.version || "1.4.1"}`;
+  $("stat-version").textContent = `v${state.caps.version || "1.5.0"}`;
   if (state.caps.ffmpeg) {
     const hw = state.caps.hw_encoder && state.caps.hw_encoder !== "CPU" ? ` · ${state.caps.hw_encoder}` : "";
     $("stat-ffmpeg").textContent = `FFmpeg ${state.caps.ffmpeg}${hw}`;
@@ -1714,6 +2218,8 @@ function wireEvents() {
   const drop = $("drop");
   const input = $("file-input");
   const folderInput = $("folder-input");
+  const globalDrop = $("global-drop");
+
   drop.addEventListener("click", () => { if (!state.busy) input.click(); });
   $("pick-folder").addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1746,11 +2252,47 @@ function wireEvents() {
   });
   drop.addEventListener("drop", (event) => {
     event.preventDefault();
+    event.stopPropagation();
     drop.classList.remove("dragover");
+    dragDepth = 0;
+    globalDrop.hidden = true;
     addFiles(event.dataTransfer?.files);
   });
-  window.addEventListener("dragover", (event) => event.preventDefault());
-  window.addEventListener("drop", (event) => event.preventDefault());
+
+  // Global drag & drop overlay for whole window
+  let dragDepth = 0;
+  const isExternalFileDrag = (event) => {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  };
+  window.addEventListener("dragenter", (event) => {
+    if (state.busy || !isExternalFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    if (state.activeTool) {
+      $("global-drop-title").textContent = `松开即可添加到「${state.activeTool.name}」`;
+      $("global-drop-sub").textContent = `支持 ${(state.activeTool.accept || []).slice(0, 6).map((e) => e.replace(".", "").toUpperCase()).join(" / ")} · 不匹配将智能推荐工具`;
+    }
+    globalDrop.hidden = false;
+  });
+  window.addEventListener("dragover", (event) => {
+    if (isExternalFileDrag(event)) event.preventDefault();
+  });
+  window.addEventListener("dragleave", (event) => {
+    if (!isExternalFileDrag(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) globalDrop.hidden = true;
+  });
+  window.addEventListener("drop", (event) => {
+    if (!isExternalFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    globalDrop.hidden = true;
+    if (!state.busy && event.dataTransfer?.files?.length) {
+      addFiles(event.dataTransfer.files);
+    }
+  });
 
   window.addEventListener("paste", (event) => {
     if (!state.activeTool || state.busy) return;
@@ -1766,10 +2308,19 @@ function wireEvents() {
   });
 
   $("start").addEventListener("click", startJob);
-  $("clear").addEventListener("click", () => clearJob(true));
+  $("clear").addEventListener("click", () => clearJob(true, true));
+  $("queue-clear")?.addEventListener("click", () => {
+    if (state.busy) return;
+    state.files = [];
+    state.gallery = null;
+    hideMismatchBanner();
+    renderQueue();
+    toast("已清空待处理队列");
+  });
   $("cancel").addEventListener("click", requestCancel);
   $("fav-toggle").addEventListener("click", toggleFavorite);
   $("lan-btn").addEventListener("click", openLanModal);
+  $("shortcuts-btn")?.addEventListener("click", openShortcutsModal);
   $("gallery-reset").addEventListener("click", () => resetPdfGallery());
   $("gallery-reload").addEventListener("click", () => {
     if (state.files[0]) loadPdfGallery(state.files[0], true);
@@ -1784,8 +2335,24 @@ function wireEvents() {
   $("modal-close").addEventListener("click", closeModal);
   document.querySelector("#modal [data-close-modal]").addEventListener("click", closeModal);
 
-  $("search").addEventListener("input", (event) => {
+  const searchInput = $("search");
+  const searchClear = $("search-clear");
+  const clearSearch = (blur = false) => {
+    searchInput.value = "";
+    state.search = "";
+    state.kbIndex = -1;
+    searchClear.hidden = true;
+    renderTools();
+    if (blur) searchInput.blur();
+  };
+  searchClear?.addEventListener("click", () => {
+    clearSearch(false);
+    searchInput.focus();
+  });
+  searchInput.addEventListener("input", (event) => {
     state.search = event.target.value.trim();
+    state.kbIndex = state.search ? 0 : -1;
+    searchClear.hidden = !event.target.value;
     renderTools();
     if (state.search) {
       const tools = visibleTools();
@@ -1793,28 +2360,41 @@ function wireEvents() {
       if (tools.length) $("rail-sep").querySelector("span:last-child").textContent = tools.length;
     }
   });
-  $("search").addEventListener("keydown", (event) => {
+  searchInput.addEventListener("keydown", (event) => {
+    const tools = visibleTools();
     if (event.key === "Escape") {
-      event.target.value = "";
-      state.search = "";
+      clearSearch(true);
+      return;
+    }
+    if (event.key === "ArrowDown" && tools.length) {
+      event.preventDefault();
+      state.kbIndex = (state.kbIndex + 1) % tools.length;
       renderTools();
-      event.target.blur();
+      return;
+    }
+    if (event.key === "ArrowUp" && tools.length) {
+      event.preventDefault();
+      state.kbIndex = state.kbIndex <= 0 ? tools.length - 1 : state.kbIndex - 1;
+      renderTools();
+      return;
     }
     if (event.key === "Enter") {
-      const first = visibleTools()[0];
-      if (first && !state.busy) selectTool(first.id);
+      const target = tools[state.kbIndex >= 0 ? state.kbIndex : 0];
+      if (target && !state.busy) selectTool(target.id);
     }
   });
+
   document.addEventListener("keydown", (event) => {
     const tag = document.activeElement?.tagName;
-    if (event.key === "/" && $("modal").hidden && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+    if ((event.key === "/" || (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey)))
+      && $("modal").hidden
+      && (event.ctrlKey || event.metaKey || (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT"))) {
       event.preventDefault();
-      $("search").focus();
+      searchInput.focus();
+      searchInput.select();
     }
-    if (event.key === "Escape" && state.search) {
-      state.search = "";
-      $("search").value = "";
-      renderTools();
+    if (event.key === "Escape" && state.search && $("modal").hidden) {
+      clearSearch(false);
     }
     if (event.key === "Escape" && !$("modal").hidden) {
       closeModal();
@@ -1824,6 +2404,7 @@ function wireEvents() {
       startJob();
     }
   });
+
   $("recent-clear").addEventListener("click", () => {
     state.recent = [];
     saveRecent();

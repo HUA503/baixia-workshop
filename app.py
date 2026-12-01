@@ -41,7 +41,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 MAX_FILES = 60
 MAX_TOTAL_BYTES = int(os.environ.get("BAIXIA_MAX_UPLOAD_GB", "4")) * 1024**3
 
@@ -366,6 +366,40 @@ def preview_output(job_id: str, filename: str):
         "Cache-Control": "private, max-age=3600",
     }
     return FileResponse(str(preview), media_type="image/png", headers=headers)
+
+
+TEXT_PREVIEW_EXTS = {
+    ".txt", ".md", ".markdown", ".srt", ".vtt", ".json", ".csv", ".html", ".htm", ".xml", ".log",
+}
+MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+
+
+@app.get("/api/jobs/{job_id}/text/{filename}")
+def preview_text_output(job_id: str, filename: str):
+    job = get_manager().get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    source = _job_file(job, "output", filename)
+    suffix = source.suffix.lower()
+    if suffix not in TEXT_PREVIEW_EXTS:
+        raise HTTPException(status_code=415, detail="这个文件暂不支持文本预览")
+    size = source.stat().st_size
+    with source.open("rb") as fh:
+        raw = fh.read(MAX_TEXT_PREVIEW_BYTES)
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            content = raw.decode("gb18030")
+        except UnicodeDecodeError:
+            content = raw.decode("utf-8", errors="replace")
+    return {
+        "name": source.name,
+        "size": size,
+        "truncated": size > MAX_TEXT_PREVIEW_BYTES,
+        "content": content,
+        "ext": suffix,
+    }
 
 
 @app.get("/api/jobs/{job_id}/input-preview/{filename}")
